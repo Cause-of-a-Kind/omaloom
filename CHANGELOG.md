@@ -2,6 +2,20 @@
 
 All notable changes to Omaloom are documented here.
 
+## 0.2.1 — 2026-12-21
+
+### Fixed
+
+- Refuse capture when an explicitly selected microphone is unavailable, including loss during countdown. Never substitute the default input; deliberate default-input selection remains supported.
+- Register each recorder child against its UID, boot, PID/start identity, executable, complete argv, and output inode in a private receipt. Status no longer adopts unrelated same-user recorder processes.
+- Stop only the verified recorded process through a pidfd and wait for orderly exit. Remove the global stock-stop delegation; retain receipt/output on uncertainty or timeout without force-killing.
+- Serialize Omaloom start/stop and compatibility cleanup under a private lifecycle lock, closing that descriptor in detached media children. Failed attempts no longer clean overlays they did not create.
+
+### Validation
+
+- Add inert real-process ownership tests and private user/mount/PID namespace tests of the actual CLI, including simultaneous foreign-recording and metadata preservation.
+- Keep settings, saved recordings, the plugin ID, and public preview unchanged. Finish pre-upgrade recordings with the system controls; old sessions are deliberately not adopted.
+
 ## 0.2.0 — 2026-12-21
 
 ### Fixed

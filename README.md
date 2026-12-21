@@ -14,9 +14,11 @@
   <img alt="Local first" src="https://img.shields.io/badge/local--first-MP4-7fd957?style=flat-square">
 </p>
 
-Omaloom (`coak.omaloom-recorder`) is a Cause of a Kind Omarchy plugin for fast local MP4 screen recordings. It wraps Omarchy's existing capture stack instead of replacing it: source selection, countdown, recording, stop/finalization, notifications, and webcam cleanup stay compatible with Omarchy.
+Omaloom (`coak.omaloom-recorder`) is a Cause of a Kind Omarchy plugin for fast local MP4 screen recordings. It uses Omarchy's capture tools and a local countdown, while its own status/stop helpers are restricted to a verified Omaloom recording.
 
 Version 0.2.0 qualifies the Omarchy palette as `Commons.Color` to avoid the Qt 6.12 `QtQuick.Color` name collision. The previous marketplace ID, `coak.omaloom`, was retired; the new ID does not change your settings location or recordings folder.
+
+Version 0.2.1 refuses unavailable selected microphones and adds private recording ownership. Finish any recording started by an older version before upgrading: the replacement deliberately does not adopt an unverified existing process.
 
 <p align="center">
   <img src="preview.png" alt="Omaloom recording dashboard with capture controls, webcam composition preview, and local MP4 library" width="960">
@@ -32,7 +34,7 @@ Version 0.2.0 qualifies the Omarchy palette as `Commons.Color` to avoid the Qt 6
 - Portal-backed output folder picker isolated from Quickshell.
 - Persistent settings in `~/.config/omaloom/settings.json`.
 - Local recordings library scanned from the selected output folder, with Open, Reveal, and Copy path actions.
-- `REC` bar indicator only while recording; stop remains Omarchy's top-center recording control.
+- `REC` bar indicator follows only a verified Omaloom recording. Omaloom's stop helper targets that recording alone; Omarchy's top-center control remains a separate system-wide action.
 
 ## Install
 
@@ -102,6 +104,8 @@ On first use, Omaloom requires an explicit existing output folder selected throu
 
 The setup preview resources are temporary: the mic meter, composition preview, and proactive camera availability polling run only while the setup UI is open and enabled, and they are destroyed before selection/countdown/recording. The composition preview uses the popup's current monitor aspect ratio and is representative before region selection; after selection the actual mpv webcam overlay is resized and moved to the selected corner of the chosen region or monitor before the numeric countdown begins.
 
+If an explicitly selected microphone is missing, Start fails with a request to choose a microphone rather than recording another input. The selection is rechecked at the capture handoff after countdown. Selecting the default input deliberately still works; disabling microphone capture ignores its saved selection.
+
 ## Library
 
 The right-side Library column scans the selected folder for `.mp4` files, newest first. Each compact row shows filename, modified time, size, and actions:
@@ -121,6 +125,7 @@ Omaloom saves local MP4 files only. It does not implement cloud upload, Dropbox/
 Omaloom is designed for Omarchy Quattro/Quickshell on Wayland. Stock Omarchy supplies system Python 3 and the capture stack; Omaloom uses only Python's standard library and does not require `pip` packages. Expected tools include:
 
 - `/usr/bin/python3`
+- Linux/Python pidfd support (`os.pidfd_open` and `signal.pidfd_send_signal`); ownership control fails closed when unavailable
 - `gpu-screen-recorder`
 - `omarchy-capture-region`, `omarchy-capture-webcam-list`, `omarchy-capture-webcam-resize`
 - `hyprctl`, `jq`
@@ -146,7 +151,9 @@ All QML-to-helper calls pass argv arrays, not shell-concatenated commands.
 
 ## Security notes
 
-Omaloom keeps compatibility with Omarchy's stock top-center stop control, which expects the active recording path at `/tmp/omarchy-screenrecord-filename`. `bin/omaloom-state` manages that fixed path safely: it rejects symlinks, FIFOs, wrong-owner or hard-linked entries, refuses to replace an existing reservation, atomically creates the state file with no-follow/exclusive flags where available, writes mode `0600`, validates reads for status, and removes only owner-validated regular state on startup failure.
+Omaloom keeps a compatibility path for Omarchy's stock top-center stop control at `/tmp/omarchy-screenrecord-filename`. `bin/omaloom-state` rejects symlinks, FIFOs, wrong-owner or hard-linked entries, refuses to replace an existing reservation, atomically creates the state file with no-follow/exclusive flags where available, and writes mode `0600`. That shared filename is not proof of Omaloom process ownership. Successful Omaloom stop cleanup leaves compatibility metadata alone when it points at another recording.
+
+`bin/omaloom-recording-process` registers only the starting shell's direct recorder child, binding UID, boot, PID/start time, executable inode/path, complete argv and the `-o` output inode in a mode-`0600` private receipt. Status never discovers a recording by name. Stop revalidates the bindings, signals a captured pidfd only, and waits up to five seconds for orderly exit. Missing, stale, changed, or unsafe ownership refuses control rather than falling back to the stock global stop. A timeout retains receipt/output and never force-kills. Start/stop and compatibility cleanup are serialized separately from receipt reads; detached capture/overlay children do not retain that lifecycle lock. This prevents accidental adoption and PID-reuse targeting, not hostile arbitrary code by the same desktop user. A successful stop confirms process exit and retained output identity, not independent playable-media validation or stock thumbnail post-processing.
 
 Recording output paths are reserved by `bin/omaloom-output` with unpredictable names and `O_CREAT|O_EXCL|O_NOFOLLOW` in the selected folder. For safety, the final output folder must already exist, be owned by the current user, and not be group/world writable; ordinary private folders and Dropbox-style `0755` folders are supported. Runtime debug logs, webcam PID state, and the Omarchy-compatible region basename live under a validated private per-user runtime directory, not shared `/tmp`. Omaloom validates the webcam PID file and target process before signaling, uses controlled command lookup for helper subprocesses, and installs startup cleanup traps before selection/countdown.
 
@@ -157,6 +164,7 @@ Recording output paths are reserved by `bin/omaloom-output` with unpredictable n
 - `qml/OmaloomSettings.qml` — shared persisted settings bridge.
 - `qml/OmaloomRegionGuide.qml` — click-through outside-only region guide.
 - `bin/omaloom-recorder` — recorder wrapper over Omarchy/gpu-screen-recorder behavior.
+- `bin/omaloom-recording-process` — private process/output ownership, lifecycle lock and targeted pidfd stop.
 - `bin/omaloom-settings` — atomic JSON settings persistence.
 - `bin/omaloom-state` — secure fixed-path recording state for Omarchy stop compatibility.
 - `bin/omaloom-folder-picker` — portal-backed folder picker process.
@@ -181,9 +189,9 @@ omarchy plugin validate .
 git diff --check
 ```
 
-The full local qualification requires installed Omarchy/Quickshell and an explicitly selected Wayland socket owned by the current user. The UI test uses that backend with every window kept hidden; it does not open a popup or change the desktop. Service/settings tests run offscreen. The suite includes the existing helper tests, plain-text guards, retired-identity regression, Qt color namespace guard, and real-QML runtime checks. Use an owned `TMPDIR`; runtime fixtures must not use personal settings, recordings, desktop capture, microphone capture, or camera capture.
+The full local qualification requires installed Omarchy/Quickshell, an explicitly selected Wayland socket owned by the current user, a C compiler for inert process fixtures, and usable rootless user/mount/PID namespaces (`unshare`, `mount`, `jq`). CLI fixtures bind private scratch directories over their namespace's `/tmp` and command directory; the real host's capture state and commands are not modified. The UI test uses its backend with every window kept hidden; it does not open a popup or change the desktop. Service/settings tests run offscreen. Use an owned `TMPDIR`; fixtures must not use personal settings, recordings, desktop capture, microphone capture, or camera capture. Missing prerequisites fail explicitly rather than skip safety checks.
 
-Hosted CI runs the portable compatibility/identity/plain-text guards and shell syntax checks. Real Quickshell qualification is a separate local Omarchy check, not a mock-widget substitute on an Ubuntu runner. Marketplace validation and maintainer approval remain separate from both.
+Hosted CI runs portable compatibility/identity/plain-text guards, shell syntax, and real inert-process ownership tests. Namespace CLI and real Quickshell qualification are separate local checks, not a mock-widget substitute on an Ubuntu runner. Marketplace validation and maintainer approval remain separate from both.
 
 The existing public preview is retained from the 0.1.x release; it is not a new screenshot or evidence of a newly captured recording. Historical milestone/plan documents describe the original implementation; installation and migration instructions in this README take precedence.
 
@@ -198,7 +206,7 @@ Close the other camera app before recording, or route your camera through OBS/an
 ## Current limitations
 
 - Physical V4L2 cameras are generally exclusive-use; use a virtual camera for simultaneous apps.
-- Stop is intentionally delegated to Omarchy's top-center recording control.
+- Omaloom cannot adopt or stop recordings started externally or by pre-0.2.1 versions. Use the system controls deliberately for those; Omaloom never invokes a global-stop fallback.
 - Library actions are local file actions only; there is no delete/rename/share UI.
 - Recordings are listed from the currently selected output folder only.
 - No thumbnails or duration probing are generated by Omaloom.

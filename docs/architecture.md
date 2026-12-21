@@ -5,7 +5,8 @@ Omaloom is a thin Omarchy Quattro plugin over Omarchy's existing screen recordin
 ```text
 coak.omaloom-recorder
 ├── manifest.json          # plugin metadata and entrypoint wiring
-├── bin/omaloom-recorder   # stable Omaloom CLI over `omarchy screenrecord`
+├── bin/omaloom-recorder   # capture workflow and targeted owned stop
+├── bin/omaloom-recording-process # private recording receipt and pidfd control
 ├── bin/omaloom-settings      # atomic JSON persistence helper
 ├── bin/omaloom-state         # secure fixed-path recorder state helper
 ├── bin/omaloom-output        # secure unpredictable MP4 output reservation
@@ -47,13 +48,11 @@ Internally, `start` now uses a local two-phase flow copied from Omarchy's public
 5. Emit `starting`, allowing Quickshell to unmap the countdown popup.
 6. Launch `gpu-screen-recorder` with Omarchy-compatible arguments, state files, and indicator refresh.
 
-`stop` intentionally delegates back to Omarchy:
+`stop` no longer delegates to Omarchy's global stop. The private ownership helper binds the actual direct recorder child to its UID, boot, PID/start identity, executable/argv and reserved output inode. Status uses that receipt, not a recorder-name search. Stop revalidates it, signals only a captured pidfd with SIGINT, waits for orderly exit, and retains receipt/output on uncertainty or timeout. This does not claim stock thumbnail/post-processing or independently validated playable media.
 
-```bash
-omarchy screenrecord --stop-recording
-```
+A separate private lifecycle lock covers start/stop through compatibility cleanup. The helper securely opens it and execs the fixed sibling recorder's sourced core; the shell inherits the descriptor and closes it in detached GPU/mpv children. Record-register is invoked directly by the child-owning shell, never through command substitution. Receipt locking remains separate to avoid recursively acquiring the lifecycle lock. There is no unowned/global-stop fallback; finish pre-upgrade or external recordings through the system controls explicitly.
 
-That preserves Omarchy's SIGINT save behavior, webcam cleanup, MP4 finalization, thumbnail notification, and the built-in recording indicator/stop control.
+Selected microphones are checked before preparation and again at capture handoff. An unavailable explicit choice aborts instead of being replaced with a default; the actual requested source is forwarded unchanged when available.
 
 Omarchy's stock stop path reads `/tmp/omarchy-screenrecord-filename`. Omaloom preserves that compatibility but never writes it with shell redirection. `bin/omaloom-state` is a stdlib `/usr/bin/python3` helper that `lstat`s existing entries without following links, rejects symlinks/FIFOs/wrong-owner/hard-linked state, refuses to replace an existing reservation, and atomically reserves the fixed path with `O_CREAT|O_EXCL|O_NOFOLLOW` where available and mode `0600`. Recorder startup reserves the state path before launching `gpu-screen-recorder`, retains it only after successful startup, and removes owner/type-validated state on early launch failure.
 

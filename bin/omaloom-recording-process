@@ -1,0 +1,402 @@
+#!/usr/bin/python3
+"""Private recording receipts; never discover or signal a recorder by name.
+
+register must be invoked directly by the shell that owns the recorder child
+(not inside command substitution). Only pidfd signaling is supported. This is
+an accidental-adoption/PID-reuse boundary, not protection from hostile same-UID
+code. Receipt operations do not change shared state, webcam state, output bytes
+or installed settings. The control command serializes the sibling recorder CLI.
+"""
+from __future__ import annotations
+
+import argparse
+import errno
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import secrets
+import select
+import signal
+import stat
+import sys
+import uuid
+
+
+class Refusal(RuntimeError):
+    pass
+
+
+class Stale(Refusal):
+    """Positive evidence the recorded process identity no longer lives."""
+
+
+def require_pidfd():
+    if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+        raise Refusal("pidfd support is required; no numeric-PID fallback")
+
+
+def directory(path):
+    """Open each component without following symlinks; hold the final dirfd."""
+    if not os.path.isabs(path) or os.path.normpath(path) != path:
+        raise Refusal("directory must be a normalized absolute path")
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.split("/")[1:]:
+            if not part:
+                continue
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+            st = os.fstat(fd)
+            if st.st_uid not in (0, os.getuid()):
+                raise Refusal("untrusted directory owner")
+            if st.st_mode & 0o022 and not (st.st_uid == 0 and st.st_mode & stat.S_ISVTX):
+                raise Refusal("unsafe writable directory component")
+        st = os.fstat(fd)
+        if st.st_uid != os.getuid() or st.st_mode & 0o022:
+            raise Refusal("directory must be owned and not group/world writable")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def private_regular(st):
+    if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+            or st.st_nlink != 1 or stat.S_IMODE(st.st_mode) != 0o600):
+        raise Refusal("unsafe private record (regular, owned, single-link, mode 0600 required)")
+
+
+def open_private(dirfd, name, create=False):
+    flags = os.O_RDWR if create else os.O_RDONLY
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK
+                 | (os.O_CREAT if create else 0), 0o600, dir_fd=dirfd)
+    try:
+        private_regular(os.fstat(fd))
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise Refusal("duplicate receipt key")
+        result[key] = value
+    return result
+
+
+class Store:
+    def __init__(self, runtime, lock_name="lock"):
+        self.fd = None
+        self.lock = None
+        root = directory(runtime)
+        try:
+            try:
+                os.mkdir("omaloom-recording", 0o700, dir_fd=root)
+            except FileExistsError:
+                pass
+            self.fd = os.open("omaloom-recording", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+            st = os.fstat(self.fd)
+            if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
+                raise Refusal("unsafe private recording directory")
+            self.lock = open_private(self.fd, lock_name, create=True)
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            os.close(root)
+
+    def close(self):
+        for fd in (self.lock, self.fd):
+            if fd is not None:
+                os.close(fd)
+        self.lock = self.fd = None
+
+    def read(self):
+        try:
+            fd = open_private(self.fd, "receipt.json")
+        except FileNotFoundError:
+            return None
+        try:
+            data = os.read(fd, 16385)
+            if len(data) > 16384:
+                raise Refusal("oversized receipt")
+            record = json.loads(data, object_pairs_hook=unique_object)
+            validate_schema(record)
+            return record
+        finally:
+            os.close(fd)
+
+    def write(self, record):
+        data = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+        if len(data.encode("utf-8")) > 16384:
+            raise Refusal("oversized receipt; registration refused")
+        name = ".receipt-" + secrets.token_hex(12)
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.fd)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.rename(name, "receipt.json", src_dir_fd=self.fd, dst_dir_fd=self.fd)
+            os.fsync(self.fd)
+        finally:
+            try:
+                os.unlink(name, dir_fd=self.fd)
+            except FileNotFoundError:
+                pass
+
+    def remove(self):
+        self.read()  # Recheck the private file before removing only our receipt.
+        os.unlink("receipt.json", dir_fd=self.fd)
+        os.fsync(self.fd)
+
+
+def validate_schema(r):
+    keys = {"version", "uid", "pid", "start", "boot", "exe", "argv", "path", "output", "parent"}
+    if not isinstance(r, dict) or set(r) != keys:
+        raise Refusal("invalid receipt schema")
+    if any(type(r[k]) is not int or r[k] < 0 for k in ("version", "uid", "pid", "start", "parent")):
+        raise Refusal("invalid receipt integer")
+    if r["version"] != 1 or r["uid"] != os.getuid() or min(r["pid"], r["start"], r["parent"]) <= 0:
+        raise Refusal("invalid receipt identity")
+    if not isinstance(r["boot"], str) or str(uuid.UUID(r["boot"])) != r["boot"]:
+        raise Refusal("invalid receipt boot")
+    if (not isinstance(r["path"], str) or not os.path.isabs(r["path"])
+            or os.path.normpath(r["path"]) != r["path"] or "\0" in r["path"]):
+        raise Refusal("invalid receipt output path")
+    if (not isinstance(r["argv"], list) or not r["argv"]
+            or any(not isinstance(a, str) or "\0" in a for a in r["argv"])):
+        raise Refusal("invalid receipt argv")
+    validate_output_arg(r["argv"], r["path"])
+    for key, fields in (("exe", {"path", "dev", "ino"}), ("output", {"dev", "ino"})):
+        value = r[key]
+        if not isinstance(value, dict) or set(value) != fields:
+            raise Refusal("invalid receipt file identity")
+        if (any(type(value[k]) is not int or value[k] < 0 for k in ("dev", "ino"))
+                or value["ino"] == 0):
+            raise Refusal("invalid receipt inode")
+    executable = r["exe"]["path"]
+    if (not isinstance(executable, str) or not os.path.isabs(executable)
+            or "\0" in executable or os.path.normpath(executable) != executable
+            or os.path.basename(executable) != "gpu-screen-recorder"):
+        raise Refusal("invalid receipt executable")
+
+
+def boot():
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def identity(st):
+    return {"dev": st.st_dev, "ino": st.st_ino}
+
+
+def output_identity(path):
+    parent, name = os.path.split(path)
+    dfd = directory(parent)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=dfd)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1 or st.st_mode & 0o022:
+                raise Refusal("unsafe recording output")
+            return identity(st)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dfd)
+
+
+def proc(pid):
+    base = Path(f"/proc/{pid}")
+    fields = (base / "stat").read_text().rsplit(") ", 1)[1].split()
+    uids = next(line.split()[1:] for line in (base / "status").read_text().splitlines() if line.startswith("Uid:"))
+    if any(int(uid) != os.getuid() for uid in uids):
+        raise Refusal("process is owned by another user")
+    exe = os.readlink(base / "exe")
+    if os.path.basename(exe) != "gpu-screen-recorder":
+        raise Refusal("process executable is not gpu-screen-recorder")
+    argv = [os.fsdecode(a) for a in (base / "cmdline").read_bytes().split(b"\0")[:-1]]
+    return {"start": int(fields[19]), "parent": int(fields[1]), "exe": {"path": exe, **identity(os.stat(base / "exe"))}, "argv": argv}
+
+
+def exited(pidfd, milliseconds=0):
+    poll = select.poll()
+    poll.register(pidfd, select.POLLIN)
+    return bool(poll.poll(milliseconds))
+
+
+def validate_output_arg(argv, path):
+    if argv.count("-o") != 1:
+        raise Refusal("recorder must have exactly one -o output")
+    index = argv.index("-o")
+    if index + 1 >= len(argv) or argv[index + 1] != path:
+        raise Refusal("recorder -o does not match owned output")
+
+
+def bind_output(snapshot, path):
+    validate_output_arg(snapshot["argv"], path)
+    return output_identity(path)
+
+
+def capture(pid):
+    try:
+        return os.pidfd_open(pid, 0)
+    except OSError as exc:
+        if exc.errno in (errno.ESRCH, errno.ENOENT):
+            raise Stale("recorded process has exited") from exc
+        raise
+
+
+def verify(r, pidfd):
+    if r["boot"] != boot() or exited(pidfd):
+        raise Stale("recorded process has exited or boot changed")
+    try:
+        # Check start before executable/argv to distinguish a reused PID from
+        # a live recorded process which changed its executable or arguments.
+        fields = Path(f'/proc/{r["pid"]}/stat').read_text().rsplit(") ", 1)[1].split()
+        if int(fields[19]) != r["start"]:
+            raise Stale("recorded PID identity is stale")
+        live = proc(r["pid"])
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ESRCH) and exited(pidfd):
+            raise Stale("recorded process has exited") from exc
+        raise
+    for key in ("start", "exe", "argv"):
+        if live[key] != r[key]:
+            raise Refusal("recorded process binding changed: " + key)
+    if bind_output(live, r["path"]) != r["output"]:
+        raise Refusal("recorded output inode changed")
+    if exited(pidfd):
+        raise Stale("recorded process has exited")
+
+
+def live_fd(r):
+    if r["boot"] != boot():
+        raise Stale("recorded boot is stale")
+    fd = capture(r["pid"])
+    try:
+        verify(r, fd)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def recording(r):
+    return {"state": "recording", "path": r["path"], "pid": r["pid"]}
+
+
+def run(args):
+    require_pidfd()
+    store = Store(args.runtime)
+    try:
+        old = store.read()
+        if args.command == "register":
+            if old is not None:
+                try:
+                    fd = live_fd(old)
+                except Stale:
+                    pass
+                else:
+                    os.close(fd)
+                    raise Refusal("a live recording receipt already exists")
+            if args.pid <= 0:
+                raise Refusal("invalid PID")
+            fd = capture(args.pid)
+            try:
+                snapshot = proc(args.pid)
+                if snapshot["parent"] != os.getppid():
+                    raise Refusal("register requires the caller's direct child")
+                r = {"version": 1, "uid": os.getuid(), "pid": args.pid, "boot": boot(),
+                     **snapshot, "path": args.path, "output": bind_output(snapshot, args.path)}
+                validate_schema(r)
+                verify(r, fd)
+                store.write(r)
+                return recording(r)
+            finally:
+                os.close(fd)
+        if old is None:
+            if args.command == "status":
+                return {"state": "idle"}
+            raise Refusal("no owned recording receipt")
+        try:
+            fd = live_fd(old)
+        except Stale:
+            if args.command == "status":
+                return {"state": "idle", "stale": True}
+            raise
+        try:
+            if args.command == "status":
+                return recording(old)
+            if not math.isfinite(args.timeout) or not 0 < args.timeout <= 30:
+                raise Refusal("timeout must be finite and between 0 and 30 seconds")
+            verify(old, fd)  # Fresh bindings immediately before targeted SIGINT.
+            signal.pidfd_send_signal(fd, signal.SIGINT, None, 0)
+            if not exited(fd, math.ceil(args.timeout * 1000)):
+                raise Refusal("stop timed out; receipt and output retained; no force-kill")
+            if output_identity(old["path"]) != old["output"]:
+                raise Refusal("output changed during stop; receipt retained")
+            store.remove()
+            return {"state": "saved", "path": old["path"]}
+        finally:
+            os.close(fd)
+    finally:
+        store.close()
+
+
+def control(args):
+    """Exec the fixed sibling under a separate, securely opened lifecycle lock.
+
+    The shell inherits the lock, not a wrapper's spoofable environment marker.
+    Detached capture/overlay children must explicitly close this descriptor.
+    """
+    require_pidfd()
+    store = Store(args.runtime, "control.lock")
+    try:
+        os.set_inheritable(store.lock, True)
+        script = str(Path(__file__).resolve().with_name("omaloom-recorder"))
+        dispatch = ('OMALOOM_CONTROL_FD=$1; shift; source "$1"; shift; '
+                    'action=$1; shift; case "$action" in '
+                    'start) start_recording "$@";; stop) stop_recording "$@";; esac')
+        os.execv("/usr/bin/bash", ["bash", "-c", dispatch, "omaloom-control",
+                                 str(store.lock), script, args.action, *args.arguments])
+    finally:
+        store.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("register")
+    p.add_argument("runtime")
+    p.add_argument("pid", type=int)
+    p.add_argument("path")
+    sub.add_parser("status").add_argument("runtime")
+    p = sub.add_parser("stop")
+    p.add_argument("runtime")
+    p.add_argument("--timeout", type=float, default=5.0)
+    p = sub.add_parser("control")
+    p.add_argument("runtime")
+    p.add_argument("action", choices=("start", "stop"))
+    p.add_argument("arguments", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    try:
+        if args.command == "control":
+            control(args)
+            raise Refusal("control exec unexpectedly returned")
+        print(json.dumps(run(args), sort_keys=True, separators=(",", ":")), flush=True)
+        return 0
+    except Exception as exc:
+        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

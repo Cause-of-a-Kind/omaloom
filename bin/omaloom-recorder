@@ -8,12 +8,14 @@ RECORDING_FILE="/tmp/omarchy-screenrecord-filename"
 STATE_HELPER="$SCRIPT_DIR/omaloom-state"
 OUTPUT_HELPER="$SCRIPT_DIR/omaloom-output"
 RUNTIME_HELPER="$SCRIPT_DIR/omaloom-runtime"
+RECORDING_HELPER="$SCRIPT_DIR/omaloom-recording-process"
 STATE_RESERVED=false
 STATE_RETAIN=false
 OUTPUT_RESERVED=""
 WEBCAM_PID=""
 WEBCAM_RETAIN=false
 WEBCAM_PID_FILE=""
+WEBCAM_STATE_OWNED=false
 
 runtime_dir() {
   [[ -x $RUNTIME_HELPER ]] || return 1
@@ -176,6 +178,9 @@ countdown() {
 }
 
 cleanup_webcam() {
+  # A failed attempt must not clean a previous session's overlay. During
+  # startup this is set only after our exclusive PID-file write succeeds.
+  [[ $WEBCAM_STATE_OWNED == true ]] || return 0
   if [[ -x $RUNTIME_HELPER && -n $WEBCAM_PID_FILE ]]; then
     "$RUNTIME_HELPER" signal-remove "$WEBCAM_PID_FILE" >/dev/null 2>&1 || true
     "$RUNTIME_HELPER" remove "$WEBCAM_PID_FILE" >/dev/null 2>&1 || true
@@ -258,7 +263,7 @@ start_webcam_overlay() {
     '--vf=lavfi=[crop=ih*8/9:ih]' \
     --title="WebcamOverlay" --wayland-app-id="WebcamOverlay-$webcam_size" \
     --no-border --no-audio --no-osc --osd-level=0 \
-    --msg-level=all=warn >"$webcam_log" 2>&1 &
+    --msg-level=all=warn {OMALOOM_CONTROL_FD}>&- >"$webcam_log" 2>&1 &
   local webcam_pid=$!
   WEBCAM_PID="$webcam_pid"
   if [[ -x $RUNTIME_HELPER ]]; then
@@ -270,6 +275,7 @@ start_webcam_overlay() {
     fi
   fi
 
+  WEBCAM_STATE_OWNED=true
   local waited=0
   local mapped=false
   while ((waited < 40)); do
@@ -417,8 +423,7 @@ start_recording() {
   local audio_devices=""
   local audio_args=()
   if [[ $microphone_audio == true ]] && ! microphone_available "$microphone_device"; then
-    emit warning message "selected microphone is unavailable; using default input"
-    microphone_device=""
+    fail "selected microphone is unavailable; choose a microphone before recording"
   fi
   [[ $desktop_audio == true ]] && audio_devices+="default_output"
   if [[ $microphone_audio == true ]]; then
@@ -462,8 +467,14 @@ start_recording() {
   # Allow Quickshell several frames to unmap the countdown before capture.
   sleep 0.12
 
+  # A selected device can disappear during preparation/countdown. Never
+  # substitute another input, and recheck at the capture handoff itself.
+  if [[ $microphone_audio == true ]] && ! microphone_available "$microphone_device"; then
+    fail "selected microphone is unavailable; choose a microphone before recording"
+  fi
+
   printf '===== %(%F %T)T omaloom target: %s =====\n' -1 "$target" >>"$LOG_FILE"
-  gpu-screen-recorder "${capture_args[@]}" -k auto -f 60 -fm cfr -fallback-cpu-encoding yes -o "$filename" "${audio_args[@]}" 2>>"$LOG_FILE" &
+  gpu-screen-recorder "${capture_args[@]}" -k auto -f 60 -fm cfr -fallback-cpu-encoding yes -o "$filename" "${audio_args[@]}" {OMALOOM_CONTROL_FD}>&- >/dev/null 2>>"$LOG_FILE" &
   local pid=$!
   profile recorder_spawned
 
@@ -477,6 +488,16 @@ start_recording() {
   done
 
   if kill -0 "$pid" 2>/dev/null; then
+    # Register directly in this shell: the helper binds our actual child,
+    # its executable/argv/start identity, and the reserved output inode.
+    if ! "$RECORDING_HELPER" register "$RUNTIME_DIR" "$pid" "$filename" >/dev/null; then
+      # It may still be recording: retain output/compatibility state rather
+      # than delete media or fall back to a broad process-name stop.
+      STATE_RETAIN=true
+      WEBCAM_RETAIN=true
+      OUTPUT_RESERVED=""
+      fail "could not establish recording ownership; use the system recorder controls to finish this capture"
+    fi
     profile recording_confirmed
     STATE_RETAIN=true
     WEBCAM_RETAIN=true
@@ -494,46 +515,50 @@ start_recording() {
 }
 
 stop_recording() {
-  command -v omarchy >/dev/null 2>&1 || fail "omarchy command not found"
-
-  if ! is_recording; then
+  local status output path current_path
+  if ! status=$("$RECORDING_HELPER" status "$RUNTIME_DIR" 2>&1); then
+    fail "could not verify recording ownership: $status"
+  fi
+  if [[ $(jq -r '.state' <<<"$status") != recording ]]; then
     emit status state idle
-    exit 0
+    return 0
   fi
-
-  local output path
-  if ! output=$(omarchy screenrecord --stop-recording 2>&1); then
-    fail "${output:-failed to stop recording}"
+  if ! output=$("$RECORDING_HELPER" stop "$RUNTIME_DIR" 2>&1); then
+    fail "${output:-failed to stop owned recording}"
   fi
-
-  path=$(printf '%s\n' "$output" | awk 'NF { last=$0 } END { print last }')
-  if [[ -n $path && -f $path ]]; then
-    emit saved path "$path"
-  else
-    emit stopped
+  path=$(jq -er 'select(.state == "saved") | .path' <<<"$output") || fail "invalid owned-stop result"
+  current_path=$(state_read 2>/dev/null || true)
+  if [[ $current_path == "$path" ]]; then
+    state_remove_if_owned
+    # Only an owned recording's successful stop may recover the app-specific
+    # overlay for cleanup. The PID reader verifies its UID/executable/title.
+    WEBCAM_PID=$("$RUNTIME_HELPER" read-pid "$WEBCAM_PID_FILE" 2>/dev/null || true)
+    [[ -n $WEBCAM_PID ]] && WEBCAM_STATE_OWNED=true
+    cleanup_webcam
   fi
+  toggle_screenrecording_indicator
+  emit saved path "$path"
 }
 
 status_recording() {
-  local path=""
-  path=$(state_read 2>/dev/null || true)
-
-  if is_recording; then
-    if [[ -n $path ]]; then
-      printf '{"event":"status","state":"recording","path":"%s"}\n' "$(json_escape "$path")"
-    else
-      printf '{"event":"status","state":"recording"}\n'
-    fi
-  else
-    printf '{"event":"status","state":"idle"}\n'
+  local status
+  [[ -n $RUNTIME_DIR && -x $RECORDING_HELPER ]] || fail "recording ownership helper unavailable"
+  if ! status=$("$RECORDING_HELPER" status "$RUNTIME_DIR" 2>&1); then
+    fail "could not verify recording ownership: $status"
   fi
+  printf '%s\n' "$status"
 }
 
-case ${1-} in
-  start) shift; start_recording "$@" ;;
-  stop) shift; stop_recording "$@" ;;
-  status) shift; [[ $# -eq 0 ]] || fail "status takes no arguments"; status_recording ;;
-  -h|--help) usage ;;
-  '') usage; exit 1 ;;
-  *) fail "unknown command: $1" ;;
-esac
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  case ${1-} in
+    start|stop)
+      action=$1; shift
+      [[ -n $RUNTIME_DIR && -x $RECORDING_HELPER ]] || fail "recording ownership helper unavailable"
+      "$RECORDING_HELPER" control "$RUNTIME_DIR" "$action" "$@"
+      ;;
+    status) shift; [[ $# -eq 0 ]] || fail "status takes no arguments"; status_recording ;;
+    -h|--help) usage ;;
+    '') usage; exit 1 ;;
+    *) fail "unknown command: $1" ;;
+  esac
+fi
