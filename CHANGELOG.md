@@ -2,6 +2,20 @@
 
 All notable changes to Omaloom are documented here.
 
+## 0.2.0 — 2026-12-21
+
+### Fixed
+
+- Qualify the Omarchy palette as `Commons.Color` in the recording dashboard, standalone panel, and region guide so Qt 6.12's `QtQuick.Color` type cannot shadow it.
+- Add regression coverage for palette qualification and the relisted runtime identity.
+
+### Changed
+
+- Use the new marketplace ID `coak.omaloom-recorder`; the old `coak.omaloom` ID was permanently retired by the marketplace's lifecycle cleanup.
+- Update every service, panel, IPC target, and installed helper path together. Keep `~/.config/omaloom/settings.json`, recording directories, and recorder helper behavior unchanged.
+- Document explicit old-plugin removal and new-plugin installation, with backups and no simultaneous old/new activation.
+- Add portable CI compatibility guards; keep full real-Quickshell qualification a separate local release check.
+
 ## 0.1.8 — 2026-08-23
 
 ### Fixed

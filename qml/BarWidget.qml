@@ -4,20 +4,21 @@ import Quickshell
 import Quickshell.Io
 import QtMultimedia
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Panel {
   id: root
-  moduleName: "coak.omaloom"
-  ipcTarget: "coak.omaloom"
+  moduleName: "coak.omaloom-recorder"
+  ipcTarget: "coak.omaloom-recorder"
   manageIpc: false
 
   readonly property string home: Quickshell.env("HOME")
-  readonly property string recorder: home + "/.config/omarchy/plugins/coak.omaloom/bin/omaloom-recorder"
-  readonly property string devicesHelper: home + "/.config/omarchy/plugins/coak.omaloom/bin/omaloom-devices"
-  readonly property string outputHelper: home + "/.config/omarchy/plugins/coak.omaloom/bin/omaloom-output"
-  readonly property string folderPicker: home + "/.config/omarchy/plugins/coak.omaloom/bin/omaloom-folder-picker"
-  readonly property string recordingsHelper: home + "/.config/omarchy/plugins/coak.omaloom/bin/omaloom-recordings"
+  readonly property string recorder: home + "/.config/omarchy/plugins/coak.omaloom-recorder/bin/omaloom-recorder"
+  readonly property string devicesHelper: home + "/.config/omarchy/plugins/coak.omaloom-recorder/bin/omaloom-devices"
+  readonly property string outputHelper: home + "/.config/omarchy/plugins/coak.omaloom-recorder/bin/omaloom-output"
+  readonly property string folderPicker: home + "/.config/omarchy/plugins/coak.omaloom-recorder/bin/omaloom-folder-picker"
+  readonly property string recordingsHelper: home + "/.config/omarchy/plugins/coak.omaloom-recorder/bin/omaloom-recordings"
   // Elm-ish model: state is owned by backend observations. The backend owns
   // source selection, then countdown, then gpu-screen-recorder startup.
   readonly property bool selecting: state === "selecting"
@@ -32,7 +33,7 @@ Panel {
   readonly property bool canStart: canConfigure && outputDirectoryReady && !webcamBlocksStart
   readonly property bool setupResourcesActive: root.opened && !root.busy
   readonly property bool previewActive: setupResourcesActive && omaloomSettings.recordWebcam && mediaDevices.videoInputs.length > 0
-  readonly property color contentForeground: bar ? bar.foreground : Color.foreground
+  readonly property color contentForeground: bar ? bar.foreground : Commons.Color.foreground
   readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
 
   property bool interactive: true
@@ -529,7 +530,7 @@ Panel {
   OmaloomRegionGuide {
     active: root.guideActive
     guide: root.currentGuide
-    accent: Color.accent
+    accent: Commons.Color.accent
   }
 
   OmaloomSettings {
@@ -932,7 +933,7 @@ Panel {
       visible: root.bar && root.bar.vertical === true
       anchors.centerIn: parent
       text: root.countdown || root.starting ? String(root.countdownRemaining) : (root.recording ? "●" : "󰿎")
-      color: root.recording ? Color.urgent : button.foreground
+      color: root.recording ? Commons.Color.urgent : button.foreground
       font.family: button.fontFamily
       font.pixelSize: (!root.countdown && !root.starting && !root.recording) ? button.fontSize * 1.12 : button.fontSize
     }
@@ -976,7 +977,7 @@ Panel {
           textFormat: Text.PlainText
           width: parent.width
           text: String(root.countdownRemaining)
-          color: Color.accent
+          color: Commons.Color.accent
           font.family: root.contentFontFamily
           font.pixelSize: Style.space(150)
           font.bold: true
@@ -1037,7 +1038,7 @@ Panel {
             id: statusText
             anchors.verticalCenter: parent.verticalCenter
             text: root.recording ? "REC" : (root.preparing ? "PREP" : (root.starting ? "START" : (root.recordingsLoading ? "SYNC" : "READY")))
-            color: root.recording ? Color.urgent : root.contentForeground
+            color: root.recording ? Commons.Color.urgent : root.contentForeground
             font.family: root.contentFontFamily
             font.pixelSize: Style.font.bodySmall
             font.bold: true
@@ -1288,7 +1289,7 @@ Panel {
         y: omaloomSettings.webcamPosition.indexOf("top") !== -1 ? compositionCanvas.inset : compositionCanvas.height - height - compositionCanvas.inset
         radius: Style.cornerRadius
         color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.08)
-        border.color: Color.accent
+        border.color: Commons.Color.accent
         clip: true
 
         VideoOutput {
@@ -1327,7 +1328,7 @@ Panel {
       textFormat: Text.PlainText
       width: parent.width
       text: root.displayedStatusText()
-      color: root.displayedStatusUrgent() ? Color.urgent : Qt.darker(root.contentForeground, 1.6)
+      color: root.displayedStatusUrgent() ? Commons.Color.urgent : Qt.darker(root.contentForeground, 1.6)
       font.family: root.contentFontFamily
       font.pixelSize: Style.font.caption
       wrapMode: Text.Wrap
@@ -1382,7 +1383,7 @@ Panel {
       visible: !root.busy && (root.recordingsLoading || root.recordingsError !== "" || root.actionFeedback !== "")
       width: parent.width - libraryColumn.contentRightInset
       text: root.recordingsLoading ? "Loading recordings…" : (root.actionFeedback !== "" ? root.actionFeedback : root.recordingsError)
-      color: (root.actionFeedback !== "" ? root.actionFeedbackError : root.recordingsError !== "") ? Color.urgent : Qt.darker(root.contentForeground, 1.45)
+      color: (root.actionFeedback !== "" ? root.actionFeedbackError : root.recordingsError !== "") ? Commons.Color.urgent : Qt.darker(root.contentForeground, 1.45)
       font.family: root.contentFontFamily
       font.pixelSize: Style.font.caption
       wrapMode: Text.Wrap
@@ -1437,8 +1438,8 @@ Panel {
     width: (parent.width - parent.spacing) / 2
     height: Style.space(34)
     radius: Style.cornerRadius
-    color: selected ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.22) : Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.06)
-    border.color: selected ? Color.accent : Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.18)
+    color: selected ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22) : Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.06)
+    border.color: selected ? Commons.Color.accent : Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.18)
 
     Text {
       textFormat: Text.PlainText
@@ -1677,7 +1678,7 @@ Panel {
             width: Style.space(4)
             height: Math.max(Style.space(3), parent.height * Math.max(0.08, meterRoot.level) * pulse)
             radius: width / 2
-            color: Color.accent
+            color: Commons.Color.accent
             opacity: 0.35 + 0.65 * Math.max(0.08, meterRoot.level)
           }
         }
@@ -1714,14 +1715,14 @@ Panel {
         height: Style.space(16)
         anchors.verticalCenter: parent.verticalCenter
         radius: Style.cornerRadius > 0 ? Style.space(3) : 0
-        color: toggleRoot.checked ? Color.accent : "transparent"
+        color: toggleRoot.checked ? Commons.Color.accent : "transparent"
         border.color: toggleRoot.enabled ? root.contentForeground : Qt.darker(root.contentForeground, 1.8)
 
         Text {
           textFormat: Text.PlainText
           anchors.centerIn: parent
           text: toggleRoot.checked ? "✓" : ""
-          color: Color.background
+          color: Commons.Color.background
           font.family: root.contentFontFamily
           font.pixelSize: Style.font.caption
           font.bold: true
@@ -1754,7 +1755,7 @@ Panel {
     width: Style.space(116)
     height: Style.space(34)
     radius: Style.cornerRadius
-    color: enabled ? Style.hoverFillFor(root.contentForeground, Color.accent) : Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.08)
+    color: enabled ? Style.hoverFillFor(root.contentForeground, Commons.Color.accent) : Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.08)
     border.color: enabled ? root.contentForeground : Qt.darker(root.contentForeground, 1.8)
     opacity: enabled ? 1 : 0.55
 

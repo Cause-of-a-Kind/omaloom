@@ -8,7 +8,7 @@ Item {
   readonly property string home: Quickshell.env("HOME")
   readonly property string defaultDirectory: ""
   readonly property string settingsPath: home + "/.config/omaloom/settings.json"
-  readonly property string installedSettingsHelper: home + "/.config/omarchy/plugins/coak.omaloom/bin/omaloom-settings"
+  readonly property string installedSettingsHelper: home + "/.config/omarchy/plugins/coak.omaloom-recorder/bin/omaloom-settings"
 
   property string outputDirectory: defaultDirectory
   property bool recordFullscreen: false

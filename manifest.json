@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "id": "coak.omaloom",
+  "id": "coak.omaloom-recorder",
   "name": "Omaloom",
-  "version": "0.1.8",
+  "version": "0.2.0",
   "author": "Cause of a Kind",
   "license": "MIT",
   "description": "Local-first screen recording controls for Omarchy Quattro.",

@@ -8,9 +8,9 @@ Item {
   property var shell: null
   property var manifest: null
 
-  readonly property string moduleName: "coak.omaloom"
+  readonly property string moduleName: "coak.omaloom-recorder"
   readonly property string home: Quickshell.env("HOME")
-  readonly property string installedRecorder: home + "/.config/omarchy/plugins/coak.omaloom/bin/omaloom-recorder"
+  readonly property string installedRecorder: home + "/.config/omarchy/plugins/coak.omaloom-recorder/bin/omaloom-recorder"
 
   property string state: "idle"
   property string lastSavedPath: ""

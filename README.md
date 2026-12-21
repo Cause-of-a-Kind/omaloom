@@ -14,7 +14,9 @@
   <img alt="Local first" src="https://img.shields.io/badge/local--first-MP4-7fd957?style=flat-square">
 </p>
 
-Omaloom (`coak.omaloom`) is a Cause of a Kind Omarchy plugin for fast local MP4 screen recordings. It wraps Omarchy's existing capture stack instead of replacing it: source selection, countdown, recording, stop/finalization, notifications, and webcam cleanup stay compatible with Omarchy.
+Omaloom (`coak.omaloom-recorder`) is a Cause of a Kind Omarchy plugin for fast local MP4 screen recordings. It wraps Omarchy's existing capture stack instead of replacing it: source selection, countdown, recording, stop/finalization, notifications, and webcam cleanup stay compatible with Omarchy.
+
+Version 0.2.0 qualifies the Omarchy palette as `Commons.Color` to avoid the Qt 6.12 `QtQuick.Color` name collision. The previous marketplace ID, `coak.omaloom`, was retired; the new ID does not change your settings location or recordings folder.
 
 <p align="center">
   <img src="preview.png" alt="Omaloom recording dashboard with capture controls, webcam composition preview, and local MP4 library" width="960">
@@ -40,26 +42,30 @@ From the published repository:
 omarchy plugin add https://github.com/Cause-of-a-Kind/omaloom.git --enable
 ```
 
-For local development from this checkout:
+### Upgrading from the retired `coak.omaloom` plugin
+
+Finish any active recording with Omarchy's normal stop control first. Back up your existing plugin checkout and `~/.config/omaloom` before removing the old plugin, especially if the checkout contains local edits. Do not run the old and new plugins together: they intentionally share the same settings and recording backend.
 
 ```bash
-rm -rf ~/.config/omarchy/plugins/coak.omaloom
-rsync -a --delete ./ ~/.config/omarchy/plugins/coak.omaloom/
-omarchy plugin validate ~/.config/omarchy/plugins/coak.omaloom
-omarchy-shell shell rescanPlugins
-omarchy plugin enable coak.omaloom --section right
+omarchy plugin remove coak.omaloom
+omarchy plugin add https://github.com/Cause-of-a-Kind/omaloom.git --enable
+omarchy plugin validate ~/.config/omarchy/plugins/coak.omaloom-recorder
 ```
 
-Restart the shell after QML changes to avoid stale loaded components:
+Removal affects the plugin, not `~/.config/omaloom/settings.json` or your selected recording directory. The new plugin reads that same settings file, so a valid saved output folder and capture preferences are retained. Do not delete or rename the settings directory as part of this migration. No automatic migration of an installed old plugin is performed by this repository.
+
+After migration, update the Git-managed plugin through Omarchy:
 
 ```bash
-omarchy restart shell
+omarchy plugin update coak.omaloom-recorder
 ```
+
+For local development, run the tests below from this checkout. Do not use `rsync --delete` to overwrite an installed plugin or remove an installed checkout before preserving local changes. Finish any recording before restarting the shell or changing its installed plugin code.
 
 ## Uninstall
 
 ```bash
-omarchy plugin remove coak.omaloom
+omarchy plugin remove coak.omaloom-recorder
 ```
 
 Omaloom keeps user preferences in `~/.config/omaloom/settings.json` and recordings in the selected output folder. Plugin removal intentionally leaves both in place. Remove `~/.config/omaloom` manually if you also want to discard the saved preferences; recordings are never deleted by Omaloom.
@@ -165,22 +171,21 @@ More detail: [`docs/architecture.md`](docs/architecture.md), [`docs/PLAN.md`](do
 
 ```bash
 bash -n bin/omaloom-recorder
-python3 -m py_compile bin/omaloom-settings bin/omaloom-state bin/omaloom-output bin/omaloom-devices bin/omaloom-folder-picker bin/omaloom-geometry bin/omaloom-webcam-placement bin/omaloom-recordings tests/test_omaloom_*.py
-for t in tests/test_omaloom_*.py; do PYTHONDONTWRITEBYTECODE=1 python3 "$t"; done
-qmllint qml/*.qml
+# Explicit Wayland connection for hidden-window QML instantiation only:
+case "$WAYLAND_DISPLAY" in
+  /*) export OMALOOM_TEST_WAYLAND_DISPLAY="$WAYLAND_DISPLAY" ;;
+  *) export OMALOOM_TEST_WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ;;
+esac
+for t in tests/test_*.py; do python3 -B "$t" || exit; done
 omarchy plugin validate .
 git diff --check
 ```
 
-Install and validate a local copy:
+The full local qualification requires installed Omarchy/Quickshell and an explicitly selected Wayland socket owned by the current user. The UI test uses that backend with every window kept hidden; it does not open a popup or change the desktop. Service/settings tests run offscreen. The suite includes the existing helper tests, plain-text guards, retired-identity regression, Qt color namespace guard, and real-QML runtime checks. Use an owned `TMPDIR`; runtime fixtures must not use personal settings, recordings, desktop capture, microphone capture, or camera capture.
 
-```bash
-rsync -a --delete ./ ~/.config/omarchy/plugins/coak.omaloom/
-qmllint ~/.config/omarchy/plugins/coak.omaloom/qml/*.qml
-omarchy plugin validate ~/.config/omarchy/plugins/coak.omaloom
-omarchy restart shell
-omarchy-shell shell ping
-```
+Hosted CI runs the portable compatibility/identity/plain-text guards and shell syntax checks. Real Quickshell qualification is a separate local Omarchy check, not a mock-widget substitute on an Ubuntu runner. Marketplace validation and maintainer approval remain separate from both.
+
+The existing public preview is retained from the 0.1.x release; it is not a new screenshot or evidence of a newly captured recording. Historical milestone/plan documents describe the original implementation; installation and migration instructions in this README take precedence.
 
 ## Troubleshooting
 

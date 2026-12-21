@@ -1,5 +1,7 @@
 # Omaloom v1 Build Plan
 
+Historical 0.1.x implementation plan. The installation examples below use the retired `coak.omaloom` ID; follow the current [README](../README.md) for 0.2.x installation and migration instead.
+
 ## Product direction
 
 Omaloom (`coak.omaloom`) is a Cause of a Kind Omarchy Quattro plugin for fast, local-first screen recording.

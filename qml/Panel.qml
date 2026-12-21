@@ -2,12 +2,13 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Panel {
   id: root
-  moduleName: "coak.omaloom"
-  ipcTarget: "coak.omaloom"
+  moduleName: "coak.omaloom-recorder"
+  ipcTarget: "coak.omaloom-recorder"
   manageIpc: false
 
   property var shell: null
@@ -15,8 +16,8 @@ Panel {
   property var anchorItem: null
 
   readonly property string home: Quickshell.env("HOME")
-  readonly property string installedRecorder: home + "/.config/omarchy/plugins/coak.omaloom/bin/omaloom-recorder"
-  readonly property color contentForeground: bar ? bar.foreground : Color.foreground
+  readonly property string installedRecorder: home + "/.config/omarchy/plugins/coak.omaloom-recorder/bin/omaloom-recorder"
+  readonly property color contentForeground: bar ? bar.foreground : Commons.Color.foreground
   readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
 
   property string state: "idle"
@@ -100,9 +101,9 @@ Panel {
 
     Rectangle {
       anchors.fill: parent
-      color: Color.background
+      color: Commons.Color.background
       radius: Style.cornerRadius
-      border.color: root.state === "recording" ? Color.urgent : Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.25)
+      border.color: root.state === "recording" ? Commons.Color.urgent : Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.25)
 
       Column {
         anchors.fill: parent

@@ -3,7 +3,7 @@
 Omaloom is a thin Omarchy Quattro plugin over Omarchy's existing screen recording stack.
 
 ```text
-coak.omaloom
+coak.omaloom-recorder
 ├── manifest.json          # plugin metadata and entrypoint wiring
 ├── bin/omaloom-recorder   # stable Omaloom CLI over `omarchy screenrecord`
 ├── bin/omaloom-settings      # atomic JSON persistence helper

@@ -1,14 +1,14 @@
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
-import qs.Commons
+import qs.Commons as Commons
 
 Item {
   id: root
 
   property bool active: false
   property var guide: null
-  property color accent: Color.accent
+  property color accent: Commons.Color.accent
   property real thickness: 2
   property real shadeOpacity: 0.12
 
