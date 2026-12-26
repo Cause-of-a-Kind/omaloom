@@ -23,11 +23,13 @@ def test_start_recording_installs_cleanup_trap_before_effects():
     select = text.index('target=$(select_capture_target "$fullscreen")', start)
     webcam = text.index('start_webcam_overlay "$target"', start)
     countdown = text.index("\n  countdown", start)
-    reserve = text.index('state_reserve "$filename"', start)
+    reserve = text.index('filename=$(output_reserve "$directory")', start)
     assert trap < select < reserve < webcam < countdown
+    assert 'state_reserve "$filename"' not in text[start:]
+    assert 'launch --compat-state' in text[start:]
     cleanup_body = text[text.index("cleanup_start_on_exit() {"):text.index("is_recording() {")]
     assert "cleanup_webcam" in cleanup_body
-    assert "state_remove_if_owned" in cleanup_body
+    assert "state_remove_if_owned" not in cleanup_body
     assert "output_remove_if_owned" in cleanup_body
 
 
@@ -47,12 +49,15 @@ def test_countdown_fast_path_is_prepared_and_event_checked():
     prepared = start.index("profile recording_prepared")
     webcam_ready = start.index("profile capture_devices_ready")
     countdown = start.index("\n  countdown")
-    spawned = start.index("profile recorder_spawned")
+    spawned = start.index('"$RECORDING_HELPER" launch')
     pre_capture_camera_check = start.index('[[ $webcam == true ]] && ! webcam_overlay_ready')
     confirmed = start.index("profile recording_confirmed")
     assert prepared < webcam_ready < countdown < pre_capture_camera_check < spawned < confirmed
     assert "sleep 0.8" not in start
-    assert "[[ ! -s $filename ]]" in start
+    launcher = (ROOT / "bin/omaloom-recording-process").read_text()
+    assert "for _ in range(20):" in launcher
+    assert "if os.stat(args.path).st_size:" in launcher
+    assert "time.sleep(0.01)" in launcher
     assert "sleep 0.12" in start
 
 

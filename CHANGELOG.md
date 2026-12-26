@@ -2,6 +2,12 @@
 
 All notable changes to Omaloom are documented here.
 
+## Unreleased
+
+- Pin a newly forked recorder through a pidfd before admitting capture exec. If ownership registration fails, stop and reap only that child before Start reports failure; preserve partial output and clean the owned overlay.
+- Allow targeted INT/TERM/KILL escalation only for failed startup compensation. Ordinary Stop retains its graceful, no-force-kill behavior.
+- Publish shared compatibility metadata exclusively only after receipt registration, while the launcher's pidfd can still compensate a late publication failure. Failed Start never reads/removes the shared path. Add deterministic read/replacement/remove scheduling coverage, late publication collision and retry checks alongside inert-process regressions for publication failure, uncertain published receipts, pidfd acquisition failure, ignored graceful termination and concurrent foreign recording preservation.
+
 ## 0.2.1 — 2026-12-21
 
 ### Fixed

@@ -1,11 +1,13 @@
 #!/usr/bin/python3
 """Private recording receipts; never discover or signal a recorder by name.
 
-register must be invoked directly by the shell that owns the recorder child
-(not inside command substitution). Only pidfd signaling is supported. This is
+launch owns its child through receipt handoff and compensates failed startup.
+The legacy register command requires the caller's direct child. Only pidfd
+signaling is supported. This is
 an accidental-adoption/PID-reuse boundary, not protection from hostile same-UID
-code. Receipt operations do not change shared state, webcam state, output bytes
-or installed settings. The control command serializes the sibling recorder CLI.
+code. Receipt operations do not change webcam state, output bytes or installed
+settings. CLI launch optionally publishes compatibility state at final handoff.
+The control command serializes the sibling recorder CLI.
 """
 from __future__ import annotations
 
@@ -21,6 +23,8 @@ import select
 import signal
 import stat
 import sys
+import tempfile
+import time
 import uuid
 
 
@@ -293,35 +297,141 @@ def recording(r):
     return {"state": "recording", "path": r["path"], "pid": r["pid"]}
 
 
+def replaceable(old):
+    if old is not None:
+        try:
+            fd = live_fd(old)
+        except Stale:
+            pass
+        else:
+            os.close(fd)
+            raise Refusal("a live recording receipt already exists")
+
+
+def register_child(store, old, pid, path, parent):
+    replaceable(old)
+    if pid <= 0:
+        raise Refusal("invalid PID")
+    fd = capture(pid)
+    try:
+        snapshot = proc(pid)
+        if snapshot["parent"] != parent:
+            raise Refusal("register requires the caller's direct child")
+        r = {"version": 1, "uid": os.getuid(), "pid": pid, "boot": boot(),
+             **snapshot, "path": path, "output": bind_output(snapshot, path)}
+        validate_schema(r)
+        verify(r, fd)
+        store.write(r)
+        return recording(r)
+    finally:
+        os.close(fd)
+
+
+def publish_compatibility(path):
+    """Publish complete bytes exclusively; never unlink the shared pathname.
+
+    The link is the final fallible handoff operation. Preparation failures and
+    competing writers leave no owned shared reservation needing rollback.
+    This is exclusive creation, NOT a content-conditioned unlink primitive.
+    """
+    fd, staged = tempfile.mkstemp(prefix=".omaloom-state-", dir="/tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(os.fsencode(path) + b"\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.link(staged, "/tmp/omarchy-screenrecord-filename", follow_symlinks=False)
+    finally:
+        # Only the unique staging name, never the compatibility target. Cleanup
+        # failure after publication must not turn a completed handoff into abort.
+        try:
+            os.unlink(staged)
+        except OSError:
+            pass
+
+
+def launch(args, store, old):
+    """Pin our child before admitting exec; reap it on any failed handoff.
+
+    The pipe prevents capture even if pidfd acquisition fails. The retained
+    pidfd, not a later PID lookup or failed receipt, authorizes compensation.
+    """
+    replaceable(old)
+    validate_output_arg(args.arguments, args.path)
+    output_identity(args.path)
+    reader, writer = os.pipe2(os.O_CLOEXEC)
+    try:
+        pid = os.fork()
+    except BaseException:
+        os.close(reader)
+        os.close(writer)
+        raise
+    if pid == 0:
+        try:
+            os.close(writer)
+            if os.read(reader, 1) != b"G":
+                os._exit(126)
+            os.close(reader)
+            null = os.open(os.devnull, os.O_RDWR)
+            os.dup2(null, 0)
+            os.dup2(null, 1)
+            # Includes the inherited lifecycle lock: only the launcher owns it.
+            os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+            os.execvp("gpu-screen-recorder", ["gpu-screen-recorder", *args.arguments])
+        except BaseException:
+            os._exit(127)
+    os.close(reader)
+    fd = None
+    try:
+        fd = capture(pid)
+        os.write(writer, b"G")
+        os.close(writer)
+        writer = None
+        # Preserve the existing first-output / 200 ms startup readiness policy.
+        for _ in range(20):
+            if exited(fd):
+                raise Refusal("recording process exited before ownership handoff")
+            if os.stat(args.path).st_size:
+                break
+            time.sleep(0.01)
+        result = register_child(store, old, pid, args.path, os.getpid())
+        if args.compat_state:
+            publish_compatibility(args.path)
+        return result
+    except BaseException:
+        if writer is not None:
+            os.close(writer)  # EOF aborts a child not yet admitted to exec.
+            writer = None
+        if fd is not None:
+            # Failure compensation only, not normal Stop: privacy takes priority
+            # over finalization if this exact newly launched child ignores INT.
+            for sig, grace in ((signal.SIGINT, 2000), (signal.SIGTERM, 1000), (signal.SIGKILL, 1000)):
+                if exited(fd):
+                    break
+                try:
+                    signal.pidfd_send_signal(fd, sig, None, 0)
+                except ProcessLookupError:
+                    pass
+                if exited(fd, grace):
+                    break
+        os.waitpid(pid, 0)  # Reap before reporting failed Start; never leave a zombie.
+        raise
+    finally:
+        if writer is not None:
+            os.close(writer)
+        if fd is not None:
+            os.close(fd)
+
+
 def run(args):
     require_pidfd()
     store = Store(args.runtime)
     try:
         old = store.read()
+        if args.command == "launch":
+            return launch(args, store, old)
         if args.command == "register":
-            if old is not None:
-                try:
-                    fd = live_fd(old)
-                except Stale:
-                    pass
-                else:
-                    os.close(fd)
-                    raise Refusal("a live recording receipt already exists")
-            if args.pid <= 0:
-                raise Refusal("invalid PID")
-            fd = capture(args.pid)
-            try:
-                snapshot = proc(args.pid)
-                if snapshot["parent"] != os.getppid():
-                    raise Refusal("register requires the caller's direct child")
-                r = {"version": 1, "uid": os.getuid(), "pid": args.pid, "boot": boot(),
-                     **snapshot, "path": args.path, "output": bind_output(snapshot, args.path)}
-                validate_schema(r)
-                verify(r, fd)
-                store.write(r)
-                return recording(r)
-            finally:
-                os.close(fd)
+            return register_child(store, old, args.pid, args.path, os.getppid())
         if old is None:
             if args.command == "status":
                 return {"state": "idle"}
@@ -374,6 +484,11 @@ def control(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("launch")
+    p.add_argument("--compat-state", action="store_true")
+    p.add_argument("runtime")
+    p.add_argument("path")
+    p.add_argument("arguments", nargs=argparse.REMAINDER)
     p = sub.add_parser("register")
     p.add_argument("runtime")
     p.add_argument("pid", type=int)

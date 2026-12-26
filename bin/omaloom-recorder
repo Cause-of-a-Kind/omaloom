@@ -119,9 +119,8 @@ cleanup_start_on_exit() {
   if [[ $WEBCAM_RETAIN != true ]]; then
     cleanup_webcam
   fi
-  if [[ $STATE_RESERVED == true && $STATE_RETAIN != true ]]; then
-    state_remove_if_owned
-  fi
+  # Startup never removes shared compatibility state. It is published only
+  # after receipt registration succeeds, while the launcher still owns capture.
   if [[ -n $OUTPUT_RESERVED && $STATE_RETAIN != true ]]; then
     output_remove_if_owned "$OUTPUT_RESERVED"
   fi
@@ -439,12 +438,6 @@ start_recording() {
   fi
   OUTPUT_RESERVED="$filename"
 
-  if ! state_reserve "$filename"; then
-    cleanup_webcam
-    output_remove_if_owned "$filename"
-    OUTPUT_RESERVED=""
-    fail "could not reserve recording state file"
-  fi
   profile recording_prepared
 
   # Prepare and place the real mpv webcam overlay before the visible countdown.
@@ -474,44 +467,19 @@ start_recording() {
   fi
 
   printf '===== %(%F %T)T omaloom target: %s =====\n' -1 "$target" >>"$LOG_FILE"
-  gpu-screen-recorder "${capture_args[@]}" -k auto -f 60 -fm cfr -fallback-cpu-encoding yes -o "$filename" "${audio_args[@]}" {OMALOOM_CONTROL_FD}>&- >/dev/null 2>>"$LOG_FILE" &
-  local pid=$!
-  profile recorder_spawned
-
-  # Treat either initial output or 200 ms of process survival as readiness.
-  # Later failures remain observable through normal status polling instead of
-  # imposing an unconditional 800 ms delay on every successful start.
-  local readiness_checks=0
-  while ((readiness_checks < 20)) && kill -0 "$pid" 2>/dev/null && [[ ! -s $filename ]]; do
-    sleep 0.01
-    readiness_checks=$((readiness_checks + 1))
-  done
-
-  if kill -0 "$pid" 2>/dev/null; then
-    # Register directly in this shell: the helper binds our actual child,
-    # its executable/argv/start identity, and the reserved output inode.
-    if ! "$RECORDING_HELPER" register "$RUNTIME_DIR" "$pid" "$filename" >/dev/null; then
-      # It may still be recording: retain output/compatibility state rather
-      # than delete media or fall back to a broad process-name stop.
-      STATE_RETAIN=true
-      WEBCAM_RETAIN=true
-      OUTPUT_RESERVED=""
-      fail "could not establish recording ownership; use the system recorder controls to finish this capture"
-    fi
-    profile recording_confirmed
-    STATE_RETAIN=true
-    WEBCAM_RETAIN=true
+  # The launcher pins its own child before exec and compensates any failed
+  # ownership handoff through that retained pidfd, then reaps before returning.
+  if ! "$RECORDING_HELPER" launch --compat-state "$RUNTIME_DIR" "$filename" -- "${capture_args[@]}" -k auto -f 60 -fm cfr -fallback-cpu-encoding yes -o "$filename" "${audio_args[@]}" >/dev/null 2>>"$LOG_FILE"; then
+    # Preserve any partial/finalized media and all shared compatibility state.
     OUTPUT_RESERVED=""
-    toggle_screenrecording_indicator
-    emit_recording_started "$filename"
-  else
-    cleanup_webcam
-    state_remove_if_owned
-    output_remove_if_owned "$filename"
-    OUTPUT_RESERVED=""
-    STATE_RESERVED=false
-    fail "recording process exited before creating output"
+    fail "recording startup failed; recorder stopped and partial output retained"
   fi
+  profile recording_confirmed
+  STATE_RETAIN=true
+  WEBCAM_RETAIN=true
+  OUTPUT_RESERVED=""
+  toggle_screenrecording_indicator
+  emit_recording_started "$filename"
 }
 
 stop_recording() {
